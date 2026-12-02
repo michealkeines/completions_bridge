@@ -259,6 +259,15 @@ fn materialize(
         return Ok(Materialized { session_path: Some(path), resume: false, pre_uuids: HashSet::new(), patched });
     }
     let pre_uuids = file.uuids();
+    // The projects dir is created once at construction, but claude (or its
+    // --no-session-persistence self-test) can remove it when it becomes empty.
+    // A resume write happens BEFORE claude runs, so if the dir is gone the save
+    // ENOENTs and claude never gets a chance to recreate it -> every resume turn
+    // fails (session-file death spiral). Recreate the parent defensively; the
+    // slug matches what claude uses for this cwd, so --resume still finds it.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| io_err("creating session dir", e))?;
+    }
     file.save(&path).map_err(|e| io_err("writing session file", e))?;
     Ok(Materialized { session_path: Some(path), resume: true, pre_uuids, patched })
 }
@@ -682,6 +691,9 @@ fn verify_after_stop(rc: &RunContext, calls: &[ClaudeCall], message_id: Option<&
     let report = file.ensure_tool_round(ctx, message_id, calls);
     if report.changed() {
         tracing::info!(target: "bridge_claude", "fixed tool round after stop: {report:?}");
+        if let Some(parent) = expected.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         if let Err(e) = file.save(expected) {
             tracing::warn!(target: "bridge_claude", "writing session file: {e}");
             return false;
